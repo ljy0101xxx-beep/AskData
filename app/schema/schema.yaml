@@ -1,0 +1,135 @@
+# Olist 电商订单库 · Schema 目录
+# 一份文件同时服务三件事：Schema 召回（第二阶段）、生成 Prompt、guard 白名单。
+# 字段名务必与 PostgreSQL 实际列名一致；desc 用中文写，因为模型看到的是中文问题。
+
+database: olist
+dialect: postgres
+
+tables:
+  - name: orders
+    desc: 订单主表，一行一个订单；状态、下单与各履约环节时间都在这里
+    grain: order_id
+    columns:
+      - {name: order_id, type: text, desc: 订单唯一标识}
+      - {name: customer_id, type: text, desc: 下单客户（订单级 ID），关联 customers.customer_id}
+      - {name: order_status, type: text, desc: 订单状态，见枚举值}
+      - {name: order_purchase_timestamp, type: timestamp, desc: 下单时间，时间类问题的默认字段}
+      - {name: order_approved_at, type: timestamp, desc: 支付审批通过时间，未支付为空}
+      - {name: order_delivered_carrier_date, type: timestamp, desc: 交接给物流商的时间，未发货为空}
+      - {name: order_delivered_customer_date, type: timestamp, desc: 买家签收时间，未签收为空；计算履约时长前必须过滤空值}
+      - {name: order_estimated_delivery_date, type: timestamp, desc: 承诺送达日期，用于判断是否超时}
+    enums:
+      order_status: [delivered, shipped, canceled, unavailable, invoiced, processing, created, approved]
+    samples:
+      order_status: [delivered, canceled, unavailable]
+    notes: 约 3% 订单没有签收时间；统计 GMV 与订单量时通常要剔除 canceled 与 unavailable。
+
+  - name: order_items
+    desc: 订单商品行，一个订单可有多行；金额类指标（销售额、客单价、运费）的主表
+    grain: order_id + order_item_id
+    columns:
+      - {name: order_id, type: text, desc: 订单标识，关联 orders.order_id}
+      - {name: order_item_id, type: integer, desc: 订单内商品行序号，从 1 开始}
+      - {name: product_id, type: text, desc: 商品标识，关联 products.product_id}
+      - {name: seller_id, type: text, desc: 卖家标识，关联 sellers.seller_id}
+      - {name: shipping_limit_date, type: timestamp, desc: 卖家承诺发货截止时间}
+      - {name: price, type: numeric, desc: 该行商品金额（单价 × 数量），不含运费}
+      - {name: freight_value, type: numeric, desc: 该行运费}
+    samples:
+      price: [29.9, 129.0, 199.99]
+      freight_value: [8.72, 15.1, 0.0]
+    notes: 计算销售额时不要与 order_payments 同时 JOIN，否则金额会翻倍。
+
+  - name: order_payments
+    desc: 订单支付流水，一个订单可能有多条支付记录（组合支付/分期）
+    grain: order_id + payment_sequential
+    columns:
+      - {name: order_id, type: text, desc: 订单标识，关联 orders.order_id}
+      - {name: payment_sequential, type: integer, desc: 支付序号，同一订单内递增}
+      - {name: payment_type, type: text, desc: 支付方式，见枚举值}
+      - {name: payment_installments, type: integer, desc: 分期数，1 表示不分期}
+      - {name: payment_value, type: numeric, desc: 该条支付金额}
+    enums:
+      payment_type: [credit_card, boleto, voucher, debit_card, not_defined]
+    samples:
+      payment_type: [credit_card, boleto, voucher]
+    notes: 支付金额包含运费；口径为「销售额」时默认不用这张表，避免与 order_items 口径混淆。
+
+  - name: order_reviews
+    desc: 订单评价，一个订单可能有多条评价（存在重复 review_id）
+    grain: review_pk（同一订单可能多行）
+    columns:
+      - {name: review_pk, type: bigint, desc: 评价行代理主键，仅用于唯一标识行}
+      - {name: review_id, type: text, desc: 评价标识，可能重复，不要用它做去重口径}
+      - {name: order_id, type: text, desc: 订单标识，关联 orders.order_id}
+      - {name: review_score, type: integer, desc: 评分 1–5，1–2 视为差评}
+      - {name: review_comment_title, type: text, desc: 评价标题，大量为空}
+      - {name: review_comment_message, type: text, desc: 评价正文，大量为空}
+      - {name: review_creation_date, type: timestamp, desc: 评价问卷发出时间}
+      - {name: review_answer_timestamp, type: timestamp, desc: 买家提交评价时间}
+    samples:
+      review_score: [1, 3, 5]
+    notes: 一对多，统计订单级指标时必须 COUNT(DISTINCT order_id)，否则计数翻倍。
+
+  - name: customers
+    desc: 客户表；customer_id 是订单级 ID，customer_unique_id 才是自然人
+    grain: customer_id
+    columns:
+      - {name: customer_id, type: text, desc: 订单级客户 ID，与 orders.customer_id 关联}
+      - {name: customer_unique_id, type: text, desc: 真实客户 ID，算复购、去重客户数必须用它}
+      - {name: customer_zip_code_prefix, type: integer, desc: 邮编前 5 位}
+      - {name: customer_city, type: text, desc: 客户城市，葡萄牙语原文}
+      - {name: customer_state, type: text, desc: 客户所在州，两位缩写（SP/RJ/MG 等）}
+    samples:
+      customer_state: [SP, RJ, MG]
+      customer_city: [sao paulo, rio de janeiro]
+    notes: 用 customer_id 算复购会高估客户数，是本库最经典的坑。
+
+  - name: sellers
+    desc: 卖家表
+    grain: seller_id
+    columns:
+      - {name: seller_id, type: text, desc: 卖家标识，关联 order_items.seller_id}
+      - {name: seller_zip_code_prefix, type: integer, desc: 卖家邮编前 5 位}
+      - {name: seller_city, type: text, desc: 卖家城市}
+      - {name: seller_state, type: text, desc: 卖家所在州，两位缩写}
+    samples:
+      seller_state: [SP, PR, MG]
+
+  - name: products
+    desc: 商品表，含类目、重量与尺寸；类目名为葡萄牙语
+    grain: product_id
+    columns:
+      - {name: product_id, type: text, desc: 商品标识，关联 order_items.product_id}
+      - {name: product_category_name, type: text, desc: 商品类目（葡萄牙语），关联 category_translation}
+      - {name: product_name_lenght, type: integer, desc: 商品名字符数（原始数据字段名即如此拼写）}
+      - {name: product_description_lenght, type: integer, desc: 商品描述字符数（同上，拼写保持原样）}
+      - {name: product_photos_qty, type: integer, desc: 商品图片数量}
+      - {name: product_weight_g, type: integer, desc: 商品重量（克）}
+      - {name: product_length_cm, type: integer, desc: 商品长度（厘米）}
+      - {name: product_height_cm, type: integer, desc: 商品高度（厘米）}
+      - {name: product_width_cm, type: integer, desc: 商品宽度（厘米）}
+    samples:
+      product_category_name: [cama_mesa_banho, beleza_saude, esporte_lazer]
+
+  - name: geolocation
+    desc: 邮编经纬度表，同一邮编前缀有多行，用前必须去重
+    grain: geolocation_zip_code_prefix（多行）
+    columns:
+      - {name: geolocation_zip_code_prefix, type: integer, desc: 邮编前 5 位，关联 customers/sellers 的同名前缀}
+      - {name: geolocation_lat, type: numeric, desc: 纬度}
+      - {name: geolocation_lng, type: numeric, desc: 经度}
+      - {name: geolocation_city, type: text, desc: 城市}
+      - {name: geolocation_state, type: text, desc: 州缩写}
+    samples:
+      geolocation_state: [SP, RJ]
+    notes: 直接 JOIN 会让订单行数翻倍，必须先按邮编聚合或去重。
+
+  - name: category_translation
+    desc: 商品类目葡→英对照表，用于把类目名翻译成可读名称
+    grain: product_category_name
+    columns:
+      - {name: product_category_name, type: text, desc: 葡萄牙语类目名，关联 products.product_category_name}
+      - {name: product_category_name_english, type: text, desc: 英文类目名}
+    samples:
+      product_category_name_english: [bed_bath_table, health_beauty, sports_leisure]

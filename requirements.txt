@@ -1,0 +1,10 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+psycopg[binary]>=3.2
+sqlglot>=25.0
+langgraph>=0.2.60
+openai>=1.50
+pyyaml>=6.0
+python-dotenv>=1.0
+pandas>=2.2
+pytest>=8.0

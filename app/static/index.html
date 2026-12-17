@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskData · Text-to-SQL Agent</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --border: #e3e6ea;
+    --text: #1f2328;
+    --muted: #667085;
+    --accent: #2563eb;
+    --ok: #16794c;
+    --warn: #a15c07;
+    --err: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 72px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  textarea {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font: inherit;
+    color: inherit;
+    background: #fff;
+  }
+  textarea:focus { outline: 2px solid #bfd3ff; border-color: var(--accent); }
+  .actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  button {
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 14px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .examples button { font-size: 13px; color: var(--muted); }
+  .examples button:hover { color: var(--accent); border-color: var(--accent); }
+  .status { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--muted);
+  }
+  .badge.ok { background: var(--ok); }
+  .badge.refused { background: var(--warn); }
+  .badge.failed { background: var(--err); }
+  .meta { color: var(--muted); font-size: 13px; }
+  h2 { font-size: 14px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+  pre {
+    margin: 0;
+    padding: 12px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 8px;
+    overflow-x: auto;
+    font: 13px/1.55 Consolas, "Cascadia Mono", monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .notice { border-left: 3px solid var(--border); padding-left: 12px; }
+  .notice.refused { border-color: var(--warn); }
+  .notice.failed { border-color: var(--err); }
+  .notice ul { margin: 0; padding-left: 18px; }
+  .table-wrap { overflow: auto; max-height: 460px; border: 1px solid var(--border); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    white-space: nowrap;
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  th { position: sticky; top: 0; background: #f0f3f7; font-weight: 600; }
+  td.null { color: var(--muted); font-style: italic; }
+  tbody tr:hover { background: #f8fafc; }
+  .empty { color: var(--muted); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AskData · Text-to-SQL Agent</h1>
+  <p class="sub">用中文问 Olist 电商数据，系统生成只读 SQL、执行并返回结果与口径说明。</p>
+
+  <section class="panel">
+    <textarea id="question" placeholder="例如：2018 年各州的销售额排名前 5 是多少？" maxlength="500"></textarea>
+    <div class="actions">
+      <button class="primary" id="submit">提问</button>
+      <span class="meta" id="hint">只读查询，最多返回 200 行。</span>
+    </div>
+    <div class="examples" id="examples"></div>
+  </section>
+
+  <section class="panel hidden" id="result">
+    <div class="status">
+      <span class="badge" id="badge"></span>
+      <span class="meta" id="meta"></span>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="notice-panel">
+    <h2 id="notice-title"></h2>
+    <div class="notice" id="notice-body"></div>
+  </section>
+
+  <section class="panel hidden" id="metric-panel">
+    <h2>口径说明</h2>
+    <div id="metric-body"></div>
+  </section>
+
+  <section class="panel hidden" id="sql-panel">
+    <h2 id="sql-title">生成的 SQL</h2>
+    <pre id="sql-body"></pre>
+    <div class="hidden" id="history-panel" style="margin-top:12px">
+      <h2>历史版本（纠错前）</h2>
+      <pre id="history-body"></pre>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="table-panel">
+    <h2 id="table-title">查询结果</h2>
+    <div class="table-wrap"><table id="result-table"></table></div>
+    <div class="hidden" id="assumptions-panel" style="margin-top:12px">
+      <h2>假设与补充口径</h2>
+      <ul id="assumptions-body" class="empty"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var EXAMPLES = [
+    "我们平台上现在一共有多少笔订单？",
+    "2018 年各州的销售额排名前 5 是多少？",
+    "最近 3 个月各月的差评率是多少？",
+    "帮我预测下个月的销售额",
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var questionEl = $("question");
+  var submitEl = $("submit");
+  var hintEl = $("hint");
+
+  function show(id, visible) {
+    $(id).classList.toggle("hidden", !visible);
+  }
+
+  function clearResult() {
+    ["result", "notice-panel", "metric-panel", "sql-panel", "table-panel"].forEach(function (id) {
+      show(id, false);
+    });
+    $("result-table").innerHTML = "";
+    $("history-panel").classList.add("hidden");
+    $("assumptions-panel").classList.add("hidden");
+  }
+
+  function renderExamples() {
+    EXAMPLES.forEach(function (text) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = text;
+      btn.addEventListener("click", function () {
+        questionEl.value = text;
+        questionEl.focus();
+      });
+      $("examples").appendChild(btn);
+    });
+  }
+
+  function renderStatus(data) {
+    var badge = $("badge");
+    badge.className = "badge " + data.status;
+    badge.textContent = { ok: "已完成", refused: "已拒答", failed: "执行失败" }[data.status] || data.status;
+
+    var parts = [];
+    if (data.status === "ok") parts.push(data.row_count + " 行");
+    if (data.retry_count) parts.push("纠错 " + data.retry_count + " 轮");
+    if (data.truncated) parts.push("结果已截断");
+    var total = Object.keys(data.latency_ms || {}).reduce(function (sum, key) {
+      return sum + data.latency_ms[key];
+    }, 0);
+    if (total) parts.push("耗时 " + Math.round(total) + " ms");
+    if (data.used_tables && data.used_tables.length) parts.push("表：" + data.used_tables.join(", "));
+    $("meta").textContent = parts.join(" · ");
+    show("result", true);
+  }
+
+  function renderNotice(data) {
+    var message = data.reason;
+    if (!message && data.error_type) message = "错误类型：" + data.error_type;
+    if (!message) return;
+
+    $("notice-title").textContent = data.status === "refused" ? "拒答原因" : "失败原因";
+    var body = $("notice-body");
+    body.className = "notice " + data.status;
+    body.textContent = message;
+    show("notice-panel", true);
+  }
+
+  function renderMetric(data) {
+    if (!data.metric_def) return;
+    $("metric-body").textContent = data.metric_def;
+    show("metric-panel", true);
+  }
+
+  function renderSql(data) {
+    if (!data.sql) return;
+    $("sql-body").textContent = data.sql;
+    var history = (data.sql_history || []).filter(function (sql) { return sql !== data.sql; });
+    if (history.length) {
+      $("history-body").textContent = history.join("\n\n");
+      $("history-panel").classList.remove("hidden");
+    }
+    show("sql-panel", true);
+  }
+
+  function renderTable(data) {
+    if (data.status !== "ok" || !data.columns || !data.columns.length) return;
+
+    var table = $("result-table");
+    var thead = document.createElement("thead");
+    var headRow = document.createElement("tr");
+    data.columns.forEach(function (name) {
+      var th = document.createElement("th");
+      th.textContent = name;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    var tbody = document.createElement("tbody");
+    (data.rows || []).forEach(function (row) {
+      var tr = document.createElement("tr");
+      row.forEach(function (cell) {
+        var td = document.createElement("td");
+        if (cell === null || cell === undefined) {
+          td.textContent = "NULL";
+          td.className = "null";
+        } else {
+          td.textContent = String(cell);
+          td.title = String(cell);
+        }
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+
+    if (!data.rows || !data.rows.length) {
+      $("table-title").textContent = "查询结果（0 行）";
+      var caption = document.createElement("caption");
+      caption.className = "empty";
+      caption.textContent = "查询成功，但没有匹配的数据。";
+      table.appendChild(caption);
+    } else {
+      $("table-title").textContent = "查询结果（" + data.rows.length + " 行）";
+    }
+
+    if (data.assumptions && data.assumptions.length) {
+      var list = $("assumptions-body");
+      list.innerHTML = "";
+      data.assumptions.forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = item;
+        list.appendChild(li);
+      });
+      $("assumptions-panel").classList.remove("hidden");
+    }
+
+    show("table-panel", true);
+  }
+
+  function render(data) {
+    clearResult();
+    renderStatus(data);
+    renderNotice(data);
+    renderMetric(data);
+    renderSql(data);
+    renderTable(data);
+  }
+
+  function ask() {
+    var question = questionEl.value.trim();
+    if (!question) {
+      hintEl.textContent = "请先输入问题。";
+      questionEl.focus();
+      return;
+    }
+    submitEl.disabled = true;
+    hintEl.textContent = "执行中，请稍候…";
+    clearResult();
+
+    fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: question, max_repair: 2, return_sql: true }),
+    })
+      .then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        render(data);
+        hintEl.textContent = "只读查询，最多返回 200 行。";
+      })
+      .catch(function (error) {
+        clearResult();
+        $("badge").className = "badge failed";
+        $("badge").textContent = "请求失败";
+        $("meta").textContent = "";
+        show("result", true);
+        $("notice-title").textContent = "请求失败";
+        $("notice-body").className = "notice failed";
+        $("notice-body").textContent = "无法调用 /ask 接口：" + error.message + "。请确认服务已启动。";
+        show("notice-panel", true);
+        hintEl.textContent = "只读查询，最多返回 200 行。";
+      })
+      .finally(function () {
+        submitEl.disabled = false;
+      });
+  }
+
+  submitEl.addEventListener("click", ask);
+  questionEl.addEventListener("keydown", function (event) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") ask();
+  });
+
+  renderExamples();
+})();
+</script>
+</body>
+</html>

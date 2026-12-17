@@ -1,0 +1,128 @@
+# 指标口径词典。命中指标时，召回节点把 definition / filters / default_time_field 一起塞进 Prompt，
+# 并要求模型「口径以词典为准，不许自创」；如需变体，写进 assumptions。
+
+metrics:
+  - name: 销售额
+    aliases: [GMV, 成交额, 营收, 销售金额, 卖了多少]
+    definition: 销售额 = SUM(order_items.price)，剔除取消与不可用订单，不含运费
+    expr: SUM(oi.price)
+    tables: [orders, order_items]
+    filters:
+      - orders.order_status NOT IN ('canceled', 'unavailable')
+    default_time_field: orders.order_purchase_timestamp
+    note: 如需含运费口径，用 SUM(oi.price + oi.freight_value)，且必须在 assumptions 与结论中标注。不要用 order_payments.payment_value 替代（口径不同且含运费）。
+
+  - name: 订单量
+    aliases: [订单数, 订单量, 多少单, 成交量]
+    definition: 订单量 = COUNT(DISTINCT orders.order_id)，默认统计全部状态
+    expr: COUNT(DISTINCT o.order_id)
+    tables: [orders]
+    filters: []
+    default_time_field: orders.order_purchase_timestamp
+    note: 若问题限定「有效订单/成交订单」，追加 orders.order_status NOT IN ('canceled', 'unavailable')。
+
+  - name: 客单价
+    aliases: [平均订单金额, AOV, 每单金额, 单均价]
+    definition: 客单价 = 销售额 ÷ 有效订单数
+    expr: SUM(oi.price) / NULLIF(COUNT(DISTINCT o.order_id), 0)
+    tables: [orders, order_items]
+    filters:
+      - orders.order_status NOT IN ('canceled', 'unavailable')
+    default_time_field: orders.order_purchase_timestamp
+    note: 分母为 0 时用 NULLIF 保护，不要直接相除报错。
+
+  - name: 取消率
+    aliases: [取消订单占比, 砍单率]
+    definition: 取消率 = 状态为 canceled 的订单数 ÷ 全部订单数
+    expr: COUNT(*) FILTER (WHERE o.order_status = 'canceled')::numeric / NULLIF(COUNT(*), 0)
+    tables: [orders]
+    filters: []
+    default_time_field: orders.order_purchase_timestamp
+    note: 枚举值是小写 'canceled'，不要写 'cancelled'。
+
+  - name: 差评率
+    aliases: [差评占比, 低分率, 差评订单比例]
+    definition: 差评率 = 评分 ≤ 2 的订单数 ÷ 有评价的订单数（均按 order_id 去重）
+    expr: COUNT(DISTINCT o.order_id) FILTER (WHERE r.review_score <= 2)::numeric / NULLIF(COUNT(DISTINCT o.order_id), 0)
+    tables: [orders, order_reviews]
+    filters:
+      - order_reviews.review_score IS NOT NULL
+    default_time_field: orders.order_purchase_timestamp
+    note: 评价表一对多，必须先按 order_id 去重再计数，否则差评率会被重复评价放大。
+
+  - name: 复购率
+    aliases: [回购率, 重复购买率]
+    definition: 复购率 = 下单 ≥2 次的自然人数 ÷ 下单过的自然人数
+    expr: COUNT(*) FILTER (WHERE order_cnt >= 2)::numeric / NULLIF(COUNT(*), 0)
+    tables: [orders, customers]
+    filters: []
+    default_time_field: orders.order_purchase_timestamp
+    note: 必须用 customers.customer_unique_id 分组，用 customer_id 会把每个订单当成人，复购率接近 0。
+
+  - name: 平均履约时长
+    aliases: [平均签收时长, 平均送达天数, 配送时长, 履约天数]
+    definition: 平均履约时长 = AVG(签收时间 - 下单时间)，单位天，仅统计已签收订单
+    expr: AVG(EXTRACT(EPOCH FROM (o.order_delivered_customer_date - o.order_purchase_timestamp)) / 86400.0)
+    tables: [orders]
+    filters:
+      - orders.order_delivered_customer_date IS NOT NULL
+    default_time_field: orders.order_purchase_timestamp
+    note: 未签收订单签收时间为空，不过滤会让平均值偏小。
+
+  - name: 平均评分
+    aliases: [平均分, 评分均值, 用户评分]
+    definition: 平均评分 = 全部评价的 AVG(review_score)（评价行级，不去重订单）
+    expr: AVG(r.review_score)
+    tables: [order_reviews]
+    filters:
+      - order_reviews.review_score IS NOT NULL
+    default_time_field: order_reviews.review_creation_date
+    note: 与差评率口径不同（差评率按订单去重），同一问题只选一种口径并在结论中说明。
+
+  - name: 运费占比
+    aliases: [运费比例, 物流成本占比]
+    definition: 运费占比 = SUM( freight_value ) ÷ SUM(price + freight_value)
+    expr: SUM(oi.freight_value) / NULLIF(SUM(oi.price + oi.freight_value), 0)
+    tables: [orders, order_items]
+    filters:
+      - orders.order_status NOT IN ('canceled', 'unavailable')
+    default_time_field: orders.order_purchase_timestamp
+    note: 分子分母都基于 order_items 行级，不要 JOIN 支付表。
+
+  - name: 分期订单占比
+    aliases: [分期占比, 分期付款比例]
+    definition: 分期订单占比 = 最大分期数 ≥2 的订单数 ÷ 有支付记录的订单数
+    expr: COUNT(DISTINCT p.order_id) FILTER (WHERE p.payment_installments >= 2)::numeric / NULLIF(COUNT(DISTINCT p.order_id), 0)
+    tables: [order_payments]
+    filters: []
+    default_time_field: null
+    note: 一个订单可能多条支付记录，按 order_id 去重；分期数取该订单最大值更稳妥。
+
+  - name: 卖家集中度
+    aliases: [头部卖家占比, CR5, 卖家贡献]
+    definition: 卖家集中度 = 销售额前 N 名卖家的销售额 ÷ 全部卖家销售额
+    expr: SUM(seller_gmv) FILTER (WHERE rn <= 5) / NULLIF(SUM(seller_gmv), 0)
+    tables: [orders, order_items, sellers]
+    filters:
+      - orders.order_status NOT IN ('canceled', 'unavailable')
+    default_time_field: orders.order_purchase_timestamp
+    note: 需要先按 seller_id 聚合再排名（窗口函数 ROW_NUMBER），不能直接 GROUP BY 出结果。
+
+  - name: 配送超时率
+    aliases: [超时率, 延迟送达率]
+    definition: 配送超时率 = 实际签收晚于承诺送达日期的订单数 ÷ 已签收订单数
+    expr: COUNT(*) FILTER (WHERE o.order_delivered_customer_date > o.order_estimated_delivery_date)::numeric / NULLIF(COUNT(*), 0)
+    tables: [orders]
+    filters:
+      - orders.order_delivered_customer_date IS NOT NULL
+    default_time_field: orders.order_purchase_timestamp
+    note: 两个时间字段都可能为空，过滤签收时间即可，承诺时间在本库中基本非空。
+
+  - name: 支付方式占比
+    aliases: [支付方式分布, 支付渠道占比]
+    definition: 支付方式占比 = 某支付方式的支付金额 ÷ 全部支付金额
+    expr: SUM(p.payment_value) FILTER (WHERE p.payment_type = 'credit_card') / NULLIF(SUM(p.payment_value), 0)
+    tables: [order_payments]
+    filters: []
+    default_time_field: null
+    note: 按支付金额还是按订单数要有明确选择，默认按支付金额；payment_type 取值见 schema 枚举。
