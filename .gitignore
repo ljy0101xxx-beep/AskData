@@ -9,3 +9,6 @@ runs/
 data/raw/*.csv
 data/raw/*.zip
 *.log
+
+# 本地方案文档，仅存档不入库
+project-b-text2sql-plan.html
